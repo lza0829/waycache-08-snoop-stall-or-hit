@@ -38,6 +38,8 @@ def _sanitize(payload: dict[str, Any]) -> dict[str, Any]:
         out["table"] = payload["table"]
     if payload.get("secondary_table") is not None:
         out["secondary_table"] = payload["secondary_table"]
+    if payload.get("tertiary_table") is not None:
+        out["tertiary_table"] = payload["tertiary_table"]
     if payload.get("wave_tracks") is not None:
         out["wave_tracks"] = payload["wave_tracks"]
     return out
@@ -136,6 +138,16 @@ def api_waves_get():
 @app.post("/api/waves")
 def api_waves_run():
     return _sanitize(views.waves_view(force_run=True))
+
+
+@app.get("/api/snoop")
+def api_snoop_get():
+    return _sanitize(views.snoop_view(force_run=False))
+
+
+@app.post("/api/snoop")
+def api_snoop_run():
+    return _sanitize(views.snoop_view(force_run=True))
 
 
 @app.get("/api/synth")

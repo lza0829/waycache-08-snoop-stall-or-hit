@@ -14,3 +14,12 @@
 - 下级慢存总线异常标志（粘性锁存与单拍脉冲）
 - 双通道空间隔离与共享约束
 - 成批验证异常中止策略与综合门禁严格度
+
+## 窥探响应口径（`snoop_policy.cfg`）
+
+当写回缓冲正忙、同一时刻又闯入窥探读请求时，`snoop_policy.cfg` 的 `policy=` 键决定写回忙碌窗口期内的响应口径：
+
+- `snoop_stall`：堵窥等待，写回排空完成前扣住成品数据字；
+- `snoop_hit`：窥中仍交命中，标记比对命中即当场交字。
+
+两档互斥，`scripts/run_snoop.sh` 会同跑当前口径与对照口径并断言窗口交字笔数恰好一档为零。对应归档配置见 `policies/snoop_stall/policy.cfg` 与 `policies/snoop_hit/policy.cfg`。

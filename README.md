@@ -15,12 +15,31 @@
 ## 目录结构
 
 - `rtl/`：13 个可综合硬件设计文件（地址译码、标记阵列、数据阵列、替换决策、命中仲裁、写回缓冲、回填状态机、维护引擎、性能计数、总线守望、奇偶校验、双通道隔离壳与顶层控制器）
-- `tb/`：6 套自检仿真激励（均配套黄金参考主存逐字对照）
+- `tb/`：8 套自检仿真激励（均配套黄金参考主存逐字对照，含写回忙碌期窥探与双核窥探隔离两套）
 - `scripts/`：仿真、综合与联检脚本
 - `configs/profiles/`：24 组微架构行为配置方案
+- `configs/snoop_policy.cfg`：写回忙碌窗口期窥探响应口径开关（`snoop_stall` / `snoop_hit`）
+- `policies/`：两种窥探口径的可归档配置（`snoop_stall/policy.cfg`、`snoop_hit/policy.cfg`）
 - `data/scenarios/`：24 套验证场景轨迹数据
 - `harness/` 与 `backend/`：结构化检验解析与接口服务（端口 `13500`）
-- `frontend/`：十二页中文观测工作台（端口 `8500`）
+- `frontend/`：十三页中文观测工作台（端口 `8500`）
+
+## 窥探口径切换
+
+写回缓冲忙碌窗口期内的窥探读支持两种互斥口径，由 `configs/snoop_policy.cfg` 的 `policy=` 键选定：
+
+- `snoop_stall`（默认）：写回排空完成前扣住成品字，忙碌指示灯映示扣字，黄金主存对读同步零交字。
+- `snoop_hit`：标记比对命中即当下交字，忙碌指示灯熄灭，黄金主存对读同步核到同一数据字。
+
+切换方式（两档均可用 `policies/` 下的归档文件覆盖）：
+
+```bash
+echo "policy=snoop_hit" > configs/snoop_policy.cfg   # 或 snoop_stall
+sh scripts/run_snoop.sh        # 当前口径 + 对照口径各跑一遍，校验窗口交字互斥
+sh scripts/run_snoop_dual.sh   # 双核隔墙页邻核独立窥探会话
+```
+
+`run_snoop.sh` 会同时输出当前口径与另一档口径的窗口交字笔数，并在 `SNOOP_WIN_PASS` 中断言二者恰好一档为零；联检终评页与该页的过判定均跟随同一口径。
 
 ## 快速启动与验证
 
@@ -30,7 +49,7 @@ docker compose up -d --build
 
 启动后访问观测工作台：`http://127.0.0.1:8500`
 
-在容器内运行完整联合检验（六套仿真 + 逻辑综合零锁存检查）：
+在容器内运行完整联合检验（八套仿真 + 逻辑综合零锁存检查）：
 
 ```bash
 docker compose exec api sh /app/scripts/run_verify_all.sh

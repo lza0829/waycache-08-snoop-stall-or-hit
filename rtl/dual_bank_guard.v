@@ -27,6 +27,14 @@ module dual_bank_guard (
     input  wire                  a_mem_rsp_err,
     output wire [15:0]           a_cnt_miss,
     output wire [15:0]           a_cnt_wb,
+    input  wire                  a_sn_valid,
+    output wire                  a_sn_ready,
+    input  wire [`WC_ADDR_W-1:0] a_sn_addr,
+    output wire                  a_sn_hit,
+    output wire                  a_sn_delivered,
+    output wire [`WC_DATA_W-1:0] a_sn_rdata,
+    output wire                  a_wb_busy,
+    output wire                  a_sn_block_lamp,
 
     // 通道乙请求与应答
     input  wire                  b_req_valid,
@@ -49,9 +57,20 @@ module dual_bank_guard (
     input  wire [`WC_DATA_W-1:0] b_mem_rsp_rdata,
     input  wire                  b_mem_rsp_err,
     output wire [15:0]           b_cnt_miss,
-    output wire [15:0]           b_cnt_wb
+    output wire [15:0]           b_cnt_wb,
+    input  wire                  b_sn_valid,
+    output wire                  b_sn_ready,
+    input  wire [`WC_ADDR_W-1:0] b_sn_addr,
+    output wire                  b_sn_hit,
+    output wire                  b_sn_delivered,
+    output wire [`WC_DATA_W-1:0] b_sn_rdata,
+    output wire                  b_wb_busy,
+    output wire                  b_sn_block_lamp
 );
-    waycache_top u_bank_alpha (
+    // 窥探响应口径：可由例化处重载，甲乙两通道共用同一口径但会话完全独立
+    parameter SNOOP_POLICY = `WC_SNOOP_POLICY_DEFAULT;
+
+    waycache_top #(.SNOOP_POLICY(SNOOP_POLICY)) u_bank_alpha (
         .clk              (clk),
         .rst_n            (rst_n),
         .req_valid        (a_req_valid),
@@ -87,10 +106,20 @@ module dual_bank_guard (
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .sn_valid         (a_sn_valid),
+        .sn_ready         (a_sn_ready),
+        .sn_addr          (a_sn_addr),
+        .sn_hit           (a_sn_hit),
+        .sn_delivered     (a_sn_delivered),
+        .sn_rdata         (a_sn_rdata),
+        .sn_stall_pending (),
+        .wb_busy          (a_wb_busy),
+        .sn_block_lamp    (a_sn_block_lamp),
+        .dbg_snoop_policy ()
     );
 
-    waycache_top u_bank_beta (
+    waycache_top #(.SNOOP_POLICY(SNOOP_POLICY)) u_bank_beta (
         .clk              (clk),
         .rst_n            (rst_n),
         .req_valid        (b_req_valid),
@@ -126,6 +155,16 @@ module dual_bank_guard (
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .sn_valid         (b_sn_valid),
+        .sn_ready         (b_sn_ready),
+        .sn_addr          (b_sn_addr),
+        .sn_hit           (b_sn_hit),
+        .sn_delivered     (b_sn_delivered),
+        .sn_rdata         (b_sn_rdata),
+        .sn_stall_pending (),
+        .wb_busy          (b_wb_busy),
+        .sn_block_lamp    (b_sn_block_lamp),
+        .dbg_snoop_policy ()
     );
 endmodule

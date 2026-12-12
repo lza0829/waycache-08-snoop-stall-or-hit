@@ -49,6 +49,23 @@ def parse_summary(log: str) -> dict[str, str]:
     return rows[-1] if rows else {}
 
 
+def parse_snoop_samples(log: str) -> list[dict[str, str]]:
+    """解析窥探样本四方核对行，只保留结构化字段。"""
+    out: list[dict[str, str]] = []
+    for item in parse_tagged_lines(log, "SNOOP"):
+        if "policy" in item and "sample" in item:
+            out.append(item)
+    return out
+
+
+def parse_snoop_lamps(log: str) -> list[dict[str, str]]:
+    return parse_tagged_lines(log, "LAMP")
+
+
+def parse_snoop_dual(log: str) -> list[dict[str, str]]:
+    return parse_tagged_lines(log, "DUAL_SNOOP")
+
+
 def parse_wave_tracks(log: str, limit: int = 48) -> tuple[list[dict], list[list[str]]]:
     samples = parse_tagged_lines(log, "WAVE")[:limit]
     if not samples:
@@ -62,6 +79,9 @@ def parse_wave_tracks(log: str, limit: int = 48) -> tuple[list[dict], list[list[
         ("慢存总线忙", "mem_v", "#9A5B13"),
         ("脏行写回", "mem_w", "#B83227"),
         ("选中路号", "way", "#4A453F"),
+        ("写回忙碌", "wbbusy", "#6B4E9A"),
+        ("窥探交字", "sndel", "#1F7A6B"),
+        ("堵窥扣字", "snhold", "#A33B2C"),
     ]
     tracks = []
     for label, key, color in track_specs:

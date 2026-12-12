@@ -1,4 +1,4 @@
-"""十二页观测工作台视图组装：严格输出结构化字段，杜绝原始数据直出。"""
+"""十三页观测工作台视图组装：严格输出结构化字段，杜绝原始数据直出。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,20 @@ def _ensure_log(script_name: str, log_name: str, force_run: bool = False) -> tup
     if existing and not force_run:
         ok = ("SIM_PASS" in existing) or ("SYNTH_PASS" in existing)
         return ok, existing
-    return runner.run_script(script_name)
+    ok, _ = runner.run_script(script_name)
+    # 只回读落盘日志：脚本标准输出会混入多档口径的旁证记录，不能当作单档账本。
+    return ok, runner.read_run_log(log_name)
+
+
+def _ensure_policy_log(script_name: str, log_name: str, force_run: bool = False) -> tuple[bool, str]:
+    """窥探相关日志必须与当前口径一致，口径切换后重跑，避免旧账冒充新账。"""
+    existing = runner.read_run_log(log_name)
+    policy = runner.read_snoop_policy()
+    fresh = existing and (f"policy={policy}" in existing) and ("SIM_PASS" in existing)
+    if fresh and not force_run:
+        return True, existing
+    ok, _ = runner.run_script(script_name)
+    return ok, runner.read_run_log(log_name)
 
 
 def overview_view() -> dict:
@@ -157,10 +170,33 @@ def lookup_view(force_run: bool = False) -> dict:
 
 def evict_view(force_run: bool = False) -> dict:
     ok, log = _ensure_log("run_evict.sh", "evict.log", force_run=force_run)
+    snoop_ok, snoop_log = _ensure_policy_log("run_snoop.sh", "snoop_wb.log", force_run=force_run)
     ops = log_parser.parse_tagged_lines(log, "EVICT_OP")
     beats = log_parser.parse_tagged_lines(log, "WB_BEAT")
     summary = log_parser.parse_summary(log)
     plan_rows = runner.read_pipe_table(runner.SCENARIOS_DIR / "evict_plan.txt")
+    policy_cn = runner.snoop_policy_label()
+
+    busy_lamps = [
+        s for s in log_parser.parse_tagged_lines(snoop_log, "SNOOP")
+        if s.get("busy") == "1" and s.get("hit") == "1"
+    ]
+    sample_cn = {
+        "same_way": "窥探同一路",
+        "same_way_after_drain": "排空后放行",
+        "same_set_neighbor": "同组邻路",
+        "wb_end": "写回刚结束当拍",
+        "idle_control": "写回空闲对照",
+    }
+    lamp_rows = [
+        [
+            sample_cn.get(s.get("sample", ""), s.get("sample", "")),
+            s.get("addr", ""),
+            "交字" if s.get("delivered") == "1" else "扣字",
+            "映示" if s.get("lamp") == "1" else "熄灭",
+        ]
+        for s in busy_lamps
+    ]
 
     op_rows = []
     for idx, o in enumerate(ops, 1):
@@ -190,12 +226,13 @@ def evict_view(force_run: bool = False) -> dict:
             {"label": "脏行写回次数", "value": summary.get("wb", "0"), "tone": "accent"},
             {"label": "写回总字拍数", "value": summary.get("wb_beats", "0"), "tone": "neutral"},
             {"label": "冲突缺失次数", "value": summary.get("miss", "0"), "tone": "neutral"},
-            {"label": "偏差计数", "value": summary.get("errors", "0"), "tone": "ok" if summary.get("errors", "0") == "0" else "bad"},
+            {"label": "窥探口径", "value": policy_cn, "tone": "ok" if snoop_ok else "bad"},
         ],
         "highlights": [
             "组二写入两个不同标记后再次读取路零，刷新最近使用位使路一成为下一次淘汰目标。",
             "淘汰脏路一时触发连续四拍写回下级慢存；淘汰干净路一时直接跳过写回进入回填。",
             "被写回的标记重新读回后数据仍等于改写后的新值，验证落盘与主存完全一致。",
+            f"写回忙碌窗口期内的窥探读按{policy_cn}口径响应，忙碌指示灯与双路命中页实际交字同拍对齐。",
         ],
         "table": {
             "headers": ["序号", "操作", "字地址", "标记", "组号", "查表判定", "写回累计"],
@@ -204,6 +241,10 @@ def evict_view(force_run: bool = False) -> dict:
         "secondary_table": {
             "headers": ["写回拍次", "目标字地址", "原标记", "原组号", "行内字位", "写回数据"],
             "rows": beat_rows,
+        },
+        "tertiary_table": {
+            "headers": ["窗口样本", "窥探地址", "成品字", "忙碌指示灯"],
+            "rows": lamp_rows,
         },
     }
 
@@ -333,9 +374,12 @@ def watchdog_view(force_run: bool = False) -> dict:
 
 def dual_view(force_run: bool = False) -> dict:
     ok, log = _ensure_log("run_dual.sh", "dual.log", force_run=force_run)
+    dual_ok, dual_log = _ensure_policy_log("run_snoop_dual.sh", "snoop_dual.log", force_run=force_run)
     a_events = log_parser.parse_tagged_lines(log, "BANK_A")
     b_events = log_parser.parse_tagged_lines(log, "BANK_B")
     summary = log_parser.parse_summary(log)
+    snoop_rows_raw = log_parser.parse_tagged_lines(dual_log, "DUAL_SNOOP")
+    policy_cn = runner.snoop_policy_label()
 
     rows = []
     for idx, e in enumerate(a_events, 1):
@@ -343,23 +387,53 @@ def dual_view(force_run: bool = False) -> dict:
     for idx, e in enumerate(b_events, 1):
         rows.append(["通道乙", str(idx), log_parser.OP_LABELS.get(e.get("op", ""), e.get("op", "")), e.get("addr", ""), "命中" if e.get("hit") == "1" else "缺失", e.get("rdata", "")])
 
+    snoop_rows = []
+    for d in snoop_rows_raw:
+        snoop_rows.append(
+            [
+                "通道甲",
+                "忙碌" if d.get("a_busy") == "1" else "空闲",
+                "命中" if d.get("a_hit") == "1" else "未中",
+                "交出成品字" if d.get("a_delivered") == "1" else "扣住未交",
+                "映示扣字" if d.get("a_lamp") == "1" else "熄灭",
+                d.get("a_data", ""),
+            ]
+        )
+        snoop_rows.append(
+            [
+                "通道乙",
+                "忙碌" if d.get("b_busy") == "1" else "空闲",
+                "命中" if d.get("b_hit") == "1" else "未中",
+                "交出成品字" if d.get("b_delivered") == "1" else "扣住未交",
+                "映示扣字" if d.get("b_lamp") == "1" else "熄灭",
+                d.get("b_data", ""),
+            ]
+        )
+
+    final_ok = ok and dual_ok
     return {
         "title": "双核隔墙",
         "subtitle": "双通道并行访问相同组号与地址，校验标记、数据载荷与写回计数完全隔离",
-        "status": "pass" if ok else "fail",
+        "status": "pass" if final_ok else "fail",
         "metrics": [
             {"label": "隔离结论", "value": "双通道零串扰" if ok else "发现串扰", "tone": "ok" if ok else "bad"},
             {"label": "通道甲缺失/写回", "value": f"{summary.get('a_miss', '0')} / {summary.get('a_wb', '0')}", "tone": "accent"},
             {"label": "通道乙缺失/写回", "value": f"{summary.get('b_miss', '0')} / {summary.get('b_wb', '0')}", "tone": "ok"},
-            {"label": "偏差计数", "value": summary.get("errors", "0"), "tone": "ok" if summary.get("errors", "0") == "0" else "bad"},
+            {"label": "邻核窥探会话", "value": "各记各账" if dual_ok else "存在串改", "tone": "ok" if dual_ok else "bad"},
+            {"label": "窥探口径", "value": policy_cn, "tone": "neutral"},
         ],
         "highlights": [
             "通道甲与通道乙同时向组四地址 0x0010 写入不同数据，各自独立维护标记与脏位。",
             "通道甲随后连续写入同组新标记触发三路冲突写回，通道乙再次读出 0x0010 依旧直接命中且写回计数为零。",
+            "隔墙页上的窥探读私有序列经双线程并行读取确认：甲忙碌扣字不牵累乙，乙空闲放行不映示堵灯。",
         ],
         "table": {
             "headers": ["通道", "步序", "操作", "字地址", "结果", "读出字"],
             "rows": rows,
+        },
+        "secondary_table": {
+            "headers": ["窥探通道", "写回缓冲", "标记比对", "成品字", "忙碌指示灯", "交字结果"],
+            "rows": snoop_rows,
         },
     }
 
@@ -372,11 +446,16 @@ def batch_view(force_run: bool = False) -> dict:
         ("按址失效与全片冲刷", "run_maint.sh", "maint.log"),
         ("总线异常与超时守望", "run_watchdog.sh", "watchdog.log"),
         ("双通道并行隔离对照", "run_dual.sh", "dual.log"),
+        ("写回忙碌期窥探口径", "run_snoop.sh", "snoop_wb.log"),
+        ("邻核独立窥探会话", "run_snoop_dual.sh", "snoop_dual.log"),
     ]
     rows = []
     pass_cnt = 0
     for idx, (label, script, log_name) in enumerate(suites, 1):
-        ok, log = _ensure_log(script, log_name, force_run=force_run)
+        if script in ("run_snoop.sh", "run_snoop_dual.sh"):
+            ok, log = _ensure_policy_log(script, log_name, force_run=force_run)
+        else:
+            ok, log = _ensure_log(script, log_name, force_run=force_run)
         if ok:
             pass_cnt += 1
         s = log_parser.parse_summary(log)
@@ -384,18 +463,21 @@ def batch_view(force_run: bool = False) -> dict:
         rows.append([f"{idx:02d}", label, script, "通过" if ok else "未通过", detail])
 
     all_ok = pass_cnt == len(suites)
+    policy_cn = runner.snoop_policy_label()
     return {
         "title": "成批轨检",
-        "subtitle": "六套硬件激励成批核验结果汇总，任意单项失手即标红整批结论",
+        "subtitle": "八套硬件激励成批核验结果汇总，任意单项失手即标红整批结论",
         "status": "pass" if all_ok else "fail",
         "metrics": [
             {"label": "整批结论", "value": "全套通过" if all_ok else "存在未过项", "tone": "ok" if all_ok else "bad"},
             {"label": "通过套数", "value": f"{pass_cnt} / {len(suites)}", "tone": "accent"},
             {"label": "黄金主存核对", "value": "一致" if all_ok else "待复核", "tone": "ok" if all_ok else "bad"},
+            {"label": "窥探口径", "value": policy_cn, "tone": "neutral"},
         ],
         "highlights": [
-            "成批轨检覆盖冷启查表、冲突写回、可调延迟突发、维护清行、总线守望及双通道隔离六条硬件主链。",
-            "每次点击重新核验均会在容器内现场重新编译并执行全部六套硬件激励。",
+            "成批轨检覆盖冷启查表、冲突写回、可调延迟突发、维护清行、总线守望、双通道隔离及写回忙碌期窥探口径八条主链。",
+            "窥探两套激励分别核对四档忙碌窗口样本与邻核独立会话，同一口径贯穿始终。",
+            "每次点击重新核验均会在容器内现场重新编译并执行全部八套硬件激励。",
         ],
         "table": {
             "headers": ["编号", "检验套件", "执行脚本", "状态", "摘要"],
@@ -405,22 +487,30 @@ def batch_view(force_run: bool = False) -> dict:
 
 
 def waves_view(force_run: bool = False) -> dict:
-    ok, log = _ensure_log("run_basic.sh", "basic.log", force_run=force_run)
-    tracks, event_rows = log_parser.parse_wave_tracks(log, limit=48)
+    """时序采样页：写回忙碌窗口期窥探时序与基础读写时序合并采样。"""
+    snoop_ok, snoop_log = _ensure_policy_log("run_snoop.sh", "snoop_wb.log", force_run=force_run)
+    basic_ok, basic_log = _ensure_log("run_basic.sh", "basic.log", force_run=force_run)
+    tracks, event_rows = log_parser.parse_wave_tracks(snoop_log, limit=48)
+    if not tracks:
+        tracks, event_rows = log_parser.parse_wave_tracks(basic_log, limit=48)
+    ok = snoop_ok and basic_ok
+    policy_cn = runner.snoop_policy_label()
 
     return {
         "title": "时序采样",
-        "subtitle": "基础读写仿真前四十八拍关键控制信号阶梯波形与状态机跃迁明细",
+        "subtitle": "写回忙碌窗口期窥探读交字与堵字逐拍阶梯波形，含写回忙碌灯与成品字指示",
         "status": "pass" if (ok and bool(tracks)) else "fail",
         "metrics": [
-            {"label": "采样拍数", "value": f"{len(tracks[0]['values']) if tracks else 0} 拍", "tone": "accent"},
+            {"label": "当前口径", "value": policy_cn, "tone": "accent"},
+            {"label": "采样拍数", "value": f"{len(tracks[0]['values']) if tracks else 0} 拍", "tone": "neutral"},
             {"label": "信号轨数", "value": f"{len(tracks)} 条", "tone": "neutral"},
             {"label": "状态跃迁点", "value": f"{len(event_rows)} 处", "tone": "neutral"},
             {"label": "波形来源", "value": "实时仿真采样", "tone": "ok" if ok else "bad"},
         ],
         "highlights": [
-            "上方阶梯波形由真实仿真器按时钟上升沿逐拍采样绘制，直观呈现请求握手、缺失回填与双路命中响应。",
-            "下方状态跃迁明细表过滤了静止空拍，仅列出状态切换、请求发起、应答返回与慢存总线动作时刻。",
+            "波形由真实仿真器按时钟上升沿逐拍采样：写回忙碌轨高企期间，堵窥口径下窥探交字轨必须保持低平，窥中仍交命中口径下则同拍拉高。",
+            "堵窥扣字轨只映示真正被扣住的窥探读，写回空闲时两档口径都不点亮。",
+            "下方状态跃迁明细过滤静止空拍，仅列出状态切换、请求发起、应答返回与慢存总线动作时刻。",
         ],
         "wave_tracks": tracks,
         "table": {
@@ -457,6 +547,119 @@ def synth_view(force_run: bool = False) -> dict:
     }
 
 
+def snoop_view(force_run: bool = False) -> dict:
+    """写回忙碌期窥探读响应口径：四档样本四方归拢。"""
+    ok, log = _ensure_policy_log("run_snoop.sh", "snoop_wb.log", force_run=force_run)
+    other_log = runner.read_run_log("snoop_wb_other.log")
+    policy = runner.read_snoop_policy()
+    other_policy = "snoop_hit" if policy == "snoop_stall" else "snoop_stall"
+    # 对照口径侧账必须恰好是另一档，缺账或残账都现场补齐两档，避免互斥判定空转。
+    if (not other_log) or (f"policy={other_policy}" not in other_log) or ("SIM_PASS" not in other_log):
+        ok, _ = runner.run_script("run_snoop.sh")
+        log = runner.read_run_log("snoop_wb.log")
+        other_log = runner.read_run_log("snoop_wb_other.log")
+    dual_ok, dual_log = _ensure_policy_log("run_snoop_dual.sh", "snoop_dual.log", force_run=force_run)
+
+    policy_cn = runner.snoop_policy_label(policy)
+    samples = log_parser.parse_tagged_lines(log, "SNOOP")
+    dual = log_parser.parse_tagged_lines(dual_log, "DUAL_SNOOP")
+
+    name_cn = {
+        "same_way": "窥探同一路",
+        "same_way_after_drain": "排空后放行",
+        "same_set_neighbor": "同组邻路",
+        "wb_end": "写回刚结束当拍",
+        "idle_control": "写回空闲对照",
+    }
+
+    rows = []
+    for s in samples:
+        delivered = s.get("delivered") == "1"
+        busy = s.get("busy") == "1"
+        sample = s.get("sample", "")
+        golden_delivered = s.get("golden_delivered") == "1"
+        if not delivered:
+            # 扣字时黄金段同样不得声称交字，数据字无需比较。
+            agree = not golden_delivered
+        else:
+            agree = golden_delivered and s.get("golden_data") == s.get("rdata")
+        rows.append(
+            [
+                name_cn.get(sample, sample),
+                s.get("addr", ""),
+                "忙碌窗口内" if busy else "窗口外",
+                "命中" if s.get("hit") == "1" else "未中",
+                "交出成品字" if delivered else "扣住未交",
+                "映示扣字" if s.get("lamp") == "1" else "熄灭",
+                "一致" if agree else "待复核",
+            ]
+        )
+
+    cur_win = "0"
+    oth_win = "0"
+    for line in (log or "").splitlines():
+        if line.startswith("SUMMARY") and "delivered_in_window=" in line:
+            cur_win = line.split("delivered_in_window=", 1)[1].split()[0]
+    for line in (other_log or "").splitlines():
+        if line.startswith("SUMMARY") and "delivered_in_window=" in line:
+            oth_win = line.split("delivered_in_window=", 1)[1].split()[0]
+
+    dual_rows = []
+    for d in dual:
+        dual_rows.append(
+            [
+                "通道甲",
+                "忙碌" if d.get("a_busy") == "1" else "空闲",
+                "命中" if d.get("a_hit") == "1" else "未中",
+                "交出成品字" if d.get("a_delivered") == "1" else "扣住未交",
+                "映示扣字" if d.get("a_lamp") == "1" else "熄灭",
+                d.get("a_data", ""),
+            ]
+        )
+        dual_rows.append(
+            [
+                "通道乙",
+                "忙碌" if d.get("b_busy") == "1" else "空闲",
+                "命中" if d.get("b_hit") == "1" else "未中",
+                "交出成品字" if d.get("b_delivered") == "1" else "扣住未交",
+                "映示扣字" if d.get("b_lamp") == "1" else "熄灭",
+                d.get("b_data", ""),
+            ]
+        )
+
+    mutual = (cur_win == "0") != (oth_win == "0")
+    # 交字档位必须紧跟所选口径：堵窥口径窗口期应零交字，窥中仍交命中口径应逐笔交字。
+    expect_win_delivery = policy == "snoop_hit"
+    win_consistent = (cur_win != "0") == expect_win_delivery
+    all_ok = ok and dual_ok and mutual and win_consistent
+
+    return {
+        "title": "窥探口径",
+        "subtitle": "写回缓冲忙碌窗口期内窥探读究竟堵窥等待还是窥中仍交命中，四方归拢核对",
+        "status": "pass" if all_ok else "fail",
+        "metrics": [
+            {"label": "当前口径", "value": policy_cn, "tone": "accent"},
+            {"label": "窗口期交字", "value": f"{cur_win} 笔", "tone": "ok" if win_consistent else "bad"},
+            {"label": "对照口径交字", "value": f"{oth_win} 笔", "tone": "ok" if (oth_win != "0") != expect_win_delivery else "bad"},
+            {"label": "两档互斥", "value": "成立" if mutual else "未成立", "tone": "ok" if mutual else "bad"},
+            {"label": "邻核会话", "value": "零串改" if dual_ok else "存在串改", "tone": "ok" if dual_ok else "bad"},
+        ],
+        "highlights": [
+            f"当前口径为{policy_cn}：写回忙碌窗口期内是否交出成品数据字由该口径唯一决定。",
+            "双路命中页有无交字、忙碌指示灯明灭、黄金主存对读三方必须同拍一致，不得各说各话。",
+            "同路与同组邻路两份样本在切换口径后结论互换，空闲对照两档口径均保持绿字放行。",
+        ],
+        "table": {
+            "headers": ["样本档位", "窥探地址", "忙碌窗口", "标记比对", "成品字", "忙碌指示灯", "四方一致"],
+            "rows": rows,
+        },
+        "secondary_table": {
+            "headers": ["通道", "写回缓冲", "标记比对", "成品字", "忙碌指示灯", "交字结果"],
+            "rows": dual_rows,
+        },
+    }
+
+
 def verdict_view(force_run: bool = False) -> dict:
     if force_run:
         all_ok, _ = runner.run_script("run_verify_all.sh")
@@ -465,30 +668,35 @@ def verdict_view(force_run: bool = False) -> dict:
 
     batch = batch_view(force_run=False)
     synth = synth_view(force_run=False)
+    snoop = snoop_view(force_run=False)
     prof_ok, _ = runner.run_script("check_profiles.sh")
 
     batch_ok = batch["status"] == "pass"
     synth_ok = synth["status"] == "pass"
-    final_ok = batch_ok and synth_ok and prof_ok and (all_ok is not False)
+    snoop_ok = snoop["status"] == "pass"
+    final_ok = batch_ok and synth_ok and snoop_ok and prof_ok and (all_ok is not False)
 
+    policy_cn = runner.snoop_policy_label()
     rows = [
-        ["01", "六套黄金主存仿真激励", "覆盖读写、替换、突发回填、维护、守望与双通道隔离", "通过" if batch_ok else "未通过"],
+        ["01", "八套黄金主存仿真激励", "覆盖读写、替换、突发回填、维护、守望、双通道隔离与窥探口径", "通过" if batch_ok else "未通过"],
         ["02", "可综合零锁存器净查", "全核心模块层级综合，零隐含锁存器且零组合环路", "通过" if synth_ok else "未通过"],
         ["03", "微架构配置方案完整性", "二十四组架构方案目录与基线配置齐备", "通过" if prof_ok else "未通过"],
+        ["04", "窥探口径与时序采样", f"四档忙碌窗口样本按{policy_cn}口径四方归拢，邻核会话零串改", "通过" if snoop_ok else "未通过"],
     ]
 
     return {
         "title": "联检终评",
-        "subtitle": "同步验证波形仿真、黄金主存一致性与综合零锁存三项硬指标",
+        "subtitle": "同步验证波形仿真、黄金主存一致性与综合零锁存三项硬指标，并锁定所选窥探口径",
         "status": "pass" if final_ok else "fail",
         "metrics": [
             {"label": "终评结论", "value": "全项达标" if final_ok else "尚有缺口", "tone": "ok" if final_ok else "bad"},
-            {"label": "仿真检验", "value": "6/6 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
+            {"label": "仿真检验", "value": "8/8 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
             {"label": "综合净查", "value": "零锁存" if synth_ok else "未通过", "tone": "ok" if synth_ok else "bad"},
-            {"label": "配置方案", "value": "24 组就绪" if prof_ok else "缺失", "tone": "ok" if prof_ok else "bad"},
+            {"label": "窥探口径", "value": policy_cn, "tone": "ok" if snoop_ok else "bad"},
         ],
         "highlights": [
-            "联检终评同时要求全部仿真激励通过、黄金主存零误差、逻辑综合零锁存器与配置目录完整，缺一不可。",
+            "联检终评同时要求全部仿真激励通过、黄金主存零误差、逻辑综合零锁存器、配置目录完整且窥探口径自洽，缺一不可。",
+            f"当前认定口径为{policy_cn}，时序采样与综合净查两道门禁各自独立过关后才进入终评。",
             "点击上方“一键全量联检”可现场重跑全套仿真与综合流程并刷新所有页面数据。",
         ],
         "table": {

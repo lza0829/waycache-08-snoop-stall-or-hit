@@ -10,6 +10,12 @@ module data_array (
     output wire [`WC_DATA_W-1:0] rd_way0_data,
     output wire [`WC_DATA_W-1:0] rd_way1_data,
 
+    // 窥探独立读端口
+    input  wire [`WC_IDX_W-1:0]  sn_set_idx,
+    input  wire [`WC_OFF_W-1:0]  sn_word_off,
+    output wire [`WC_DATA_W-1:0] sn_way0_data,
+    output wire [`WC_DATA_W-1:0] sn_way1_data,
+
     input  wire                  wr_en,
     input  wire [`WC_IDX_W-1:0]  wr_set_idx,
     input  wire                  wr_way_sel,
@@ -21,15 +27,19 @@ module data_array (
     reg [`WC_DATA_W-1:0] bank1 [0:(`WC_NUM_SETS * `WC_LINE_WORDS)-1];
 
     wire [5:0] rd_slot;
+    wire [5:0] sn_slot;
     wire [5:0] wr_slot;
     wire [`WC_DATA_W-1:0] cur_word;
     reg  [`WC_DATA_W-1:0] merged_word;
 
     assign rd_slot = {rd_set_idx, rd_word_off};
+    assign sn_slot = {sn_set_idx, sn_word_off};
     assign wr_slot = {wr_set_idx, wr_word_off};
 
     assign rd_way0_data = bank0[rd_slot];
     assign rd_way1_data = bank1[rd_slot];
+    assign sn_way0_data = bank0[sn_slot];
+    assign sn_way1_data = bank1[sn_slot];
     assign cur_word     = wr_way_sel ? bank1[wr_slot] : bank0[wr_slot];
 
     always @(*) begin

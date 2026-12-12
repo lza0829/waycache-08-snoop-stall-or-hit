@@ -35,4 +35,19 @@
 // 下级慢存握手超时默认拍数上限
 `define WC_WATCHDOG_LIMIT 16'd64
 
+// 写回忙碌窗口窥探读响应口径
+//   堵窥：写回缓冲未排空完成前，窥探读不得交出成品数据字
+//   窥中仍交命中：仅凭片上标记比对命中的当拍即交出数据字
+`define WC_SNOOP_POLICY_STALL 1'b0
+`define WC_SNOOP_POLICY_HIT   1'b1
+
+// 编译期口径选择：由联检脚本依 configs/snoop_policy.cfg 注入
+`ifdef WC_SNOOP_POLICY_IS_STALL
+`define WC_SNOOP_POLICY_DEFAULT `WC_SNOOP_POLICY_STALL
+`elsif WC_SNOOP_POLICY_IS_HIT
+`define WC_SNOOP_POLICY_DEFAULT `WC_SNOOP_POLICY_HIT
+`else
+`define WC_SNOOP_POLICY_DEFAULT `WC_SNOOP_POLICY_STALL
+`endif
+
 `endif

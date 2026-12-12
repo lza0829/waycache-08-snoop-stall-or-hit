@@ -46,8 +46,23 @@ module waycache_top (
     output wire [3:0]            dbg_state,
     output wire                  dbg_victim_way,
     output wire                  dbg_hit_way,
-    output wire [3:0]            dbg_byte_parity
+    output wire [3:0]            dbg_byte_parity,
+
+    // 窥探读通道（独立于处理器请求，供邻核一致性观测）
+    input  wire                  sn_valid,
+    output wire                  sn_ready,
+    input  wire [`WC_ADDR_W-1:0] sn_addr,
+    output wire                  sn_hit,
+    output wire                  sn_delivered,
+    output wire [`WC_DATA_W-1:0] sn_rdata,
+    output wire                  sn_stall_pending,
+    output wire                  wb_busy,
+    output wire                  sn_block_lamp,
+    output wire [1:0]            dbg_snoop_policy
 );
+    // 窥探读响应口径：默认取联检配置，可由例化处重载
+    parameter SNOOP_POLICY = `WC_SNOOP_POLICY_DEFAULT;
+
     reg [3:0]            state;
     reg [1:0]            lat_op;
     reg [`WC_ADDR_W-1:0] lat_addr;
@@ -72,7 +87,6 @@ module waycache_top (
         .word_off_out   (dec_off),
         .line_base_addr (dec_line_base)
     );
-
     // 维护扫描引擎
     reg                  maint_start;
     reg                  maint_advance;
@@ -125,6 +139,11 @@ module waycache_top (
         .way1_tag      (way1_tag),
         .way1_valid    (way1_valid),
         .way1_dirty    (way1_dirty),
+        .sn_set_idx    (sn_set),
+        .sn_way0_tag   (sn_way0_tag),
+        .sn_way0_valid (sn_way0_valid),
+        .sn_way1_tag   (sn_way1_tag),
+        .sn_way1_valid (sn_way1_valid),
         .wr_en         (tag_wr_en),
         .wr_set_idx    (tag_wr_set),
         .wr_way_sel    (tag_wr_way),
@@ -163,6 +182,10 @@ module waycache_top (
         .rd_word_off  (data_rd_off),
         .rd_way0_data (way0_data),
         .rd_way1_data (way1_data),
+        .sn_set_idx   (sn_set),
+        .sn_word_off  (sn_off),
+        .sn_way0_data (sn_way0_data),
+        .sn_way1_data (sn_way1_data),
         .wr_en        (data_wr_en),
         .wr_set_idx   (data_wr_set),
         .wr_way_sel   (data_wr_way),
@@ -336,6 +359,64 @@ module waycache_top (
     assign dbg_state      = state;
     assign dbg_victim_way = lat_victim_way;
     assign dbg_hit_way    = hit_way;
+
+    // ------------------------------------------------------------------
+    // 窥探读通道：旁路处理器锁存地址，独立比对片上标记并交出数据字
+    // ------------------------------------------------------------------
+    wire [`WC_TAG_W-1:0] sn_tag;
+    wire [`WC_IDX_W-1:0] sn_set;
+    wire [`WC_OFF_W-1:0] sn_off;
+
+    addr_decoder u_snoop_decoder (
+        .addr_in        (sn_addr),
+        .tag_out        (sn_tag),
+        .set_idx_out    (sn_set),
+        .word_off_out   (sn_off),
+        .line_base_addr ()
+    );
+
+    wire [`WC_TAG_W-1:0] sn_way0_tag;
+    wire                 sn_way0_valid;
+    wire [`WC_TAG_W-1:0] sn_way1_tag;
+    wire                 sn_way1_valid;
+    wire [`WC_DATA_W-1:0] sn_way0_data;
+    wire [`WC_DATA_W-1:0] sn_way1_data;
+
+    wire sn_hit0 = sn_way0_valid && (sn_way0_tag == sn_tag);
+    wire sn_hit1 = sn_way1_valid && (sn_way1_tag == sn_tag);
+    wire sn_hit_raw = sn_hit0 || sn_hit1;
+
+    // 写回忙碌窗口：自脏行装入写回缓冲当拍起，至突发末字确认落盘当拍止
+    reg wb_busy_r;
+    wire wb_drain_done;
+
+    assign wb_drain_done = (state == `WC_ST_WB_WAIT) && mem_rsp_valid && !mem_rsp_err && wb_last_word;
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wb_busy_r <= 1'b0;
+        end else if (wb_load_start) begin
+            wb_busy_r <= 1'b1;
+        end else if (wb_drain_done || wb_abort) begin
+            wb_busy_r <= 1'b0;
+        end
+    end
+
+    assign wb_busy = wb_busy_r;
+    assign dbg_snoop_policy = {1'b0, SNOOP_POLICY};
+
+    // 堵窥口径下，写回缓冲未排空完成前扣住成品字；窥中仍交命中口径不看忙碌态
+    assign sn_stall_pending = sn_valid && sn_hit_raw && wb_busy_r
+                              && (SNOOP_POLICY == `WC_SNOOP_POLICY_STALL);
+    assign sn_hit           = sn_hit_raw;
+    assign sn_delivered     = sn_valid && sn_hit_raw
+                              && !(wb_busy_r && (SNOOP_POLICY == `WC_SNOOP_POLICY_STALL));
+    assign sn_ready         = sn_delivered;
+    // 未交付的拍上不得出现成品字，交付拍上按命中路选通
+    assign sn_rdata         = sn_delivered ? (sn_hit1 ? sn_way1_data : sn_way0_data)
+                                           : {`WC_DATA_W{1'b0}};
+    // 忙碌指示灯只映示真正被扣住的窥探读，不与写回忙碌态直通
+    assign sn_block_lamp    = sn_stall_pending;
 
     line_checksum u_line_checksum (
         .clk          (clk),

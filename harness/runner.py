@@ -10,6 +10,32 @@ SCRIPTS_DIR = ROOT / "scripts"
 RUNS_DIR = ROOT / "data" / "runs"
 SCENARIOS_DIR = ROOT / "data" / "scenarios"
 PROFILES_DIR = ROOT / "configs" / "profiles"
+SNOOP_POLICY_FILE = ROOT / "configs" / "snoop_policy.cfg"
+
+SNOOP_POLICY_LABELS = {
+    "snoop_stall": "堵窥等待",
+    "snoop_hit": "窥中仍交命中",
+}
+
+
+def read_snoop_policy() -> str:
+    """读取当前窥探响应口径，缺省为堵窥。"""
+    if not SNOOP_POLICY_FILE.exists():
+        return "snoop_stall"
+    for raw in SNOOP_POLICY_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        if key.strip() == "policy":
+            val = val.strip()
+            if val in SNOOP_POLICY_LABELS:
+                return val
+    return "snoop_stall"
+
+
+def snoop_policy_label(policy: str | None = None) -> str:
+    return SNOOP_POLICY_LABELS.get(policy or read_snoop_policy(), "堵窥等待")
 
 
 def run_script(script_name: str, timeout: int = 180) -> tuple[bool, str]:

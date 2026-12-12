@@ -12,6 +12,13 @@ module tag_array (
     output wire                  way1_valid,
     output wire                  way1_dirty,
 
+    // 窥探独立读端口：不受处理器请求锁存地址影响
+    input  wire [`WC_IDX_W-1:0]  sn_set_idx,
+    output wire [`WC_TAG_W-1:0]  sn_way0_tag,
+    output wire                  sn_way0_valid,
+    output wire [`WC_TAG_W-1:0]  sn_way1_tag,
+    output wire                  sn_way1_valid,
+
     input  wire                  wr_en,
     input  wire [`WC_IDX_W-1:0]  wr_set_idx,
     input  wire                  wr_way_sel,
@@ -41,6 +48,11 @@ module tag_array (
     assign way1_tag   = tag_w1[rd_set_idx];
     assign way1_valid = valid_w1[rd_set_idx];
     assign way1_dirty = dirty_w1[rd_set_idx];
+
+    assign sn_way0_tag   = tag_w0[sn_set_idx];
+    assign sn_way0_valid = valid_w0[sn_set_idx];
+    assign sn_way1_tag   = tag_w1[sn_set_idx];
+    assign sn_way1_valid = valid_w1[sn_set_idx];
 
     genvar g;
     generate
